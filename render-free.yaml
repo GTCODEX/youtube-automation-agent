@@ -1,0 +1,41 @@
+# Free-plan Render blueprint — no credit card, no disk.
+#
+# Deploy this instead of render.yaml when billing is not set up:
+#   New + → Blueprint → select this repo → set "Blueprint Path" to ./render-free.yaml
+#
+# Differences from render.yaml:
+#   - Free instance type (sleeps after 15 min idle, cold start ~30-60s)
+#   - NO persistent disk. Data lives in the container at /app/data and is
+#     LOST on every redeploy/restart. Fine for a demo, not for real work.
+#   - Still password protected: DASHBOARD_PASSWORD and API_KEY are generated.
+#
+# Video rendering needs FFmpeg + Chromium; the Docker image ships both, so
+# rendering works on free hardware, it is just slow and non-persistent.
+services:
+  - type: web
+    name: youtube-automation-agent-free
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    plan: free
+    autoDeploy: true
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: API_KEY
+        generateValue: true
+      - key: DASHBOARD_PASSWORD
+        generateValue: true
+      - key: DASHBOARD_SESSION_SECRET
+        generateValue: true
+      - key: NODE_ENV
+        value: production
+      - key: VIDEO_PROVIDER
+        value: slideshow
+      - key: VIDEO_MOTION_EFFECT
+        value: kenburns
+      # Add these in the Render dashboard once you are ready to generate.
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: PEXELS_API_KEY
+        sync: false
