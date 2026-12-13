@@ -2502,6 +2502,59 @@ class SystemTest {
       process.env.API_KEY = previousKey;
     }
 
+    // Hosted deployments can gate the dashboard behind DASHBOARD_PASSWORD.
+    const previousPassword = process.env.DASHBOARD_PASSWORD;
+    const previousSecret = process.env.DASHBOARD_SESSION_SECRET;
+    process.env.DASHBOARD_PASSWORD = 'dashboard-pass';
+    delete process.env.DASHBOARD_SESSION_SECRET;
+
+    const startMiddleware = agent.requireDashboardAuth();
+    const anonymousResponse = this.createMockResponse();
+    startMiddleware({ path: '/api/dashboard', method: 'GET', get: () => undefined }, anonymousResponse, () => {
+      throw new Error('Anonymous dashboard request was not challenged');
+    });
+    if (anonymousResponse.statusCode !== 401) {
+      throw new Error('Anonymous API request was not rejected with 401');
+    }
+
+    const cookie = `${agent.dashboardCookieName()}=${agent.signDashboardSession()}`;
+    let authenticatedNextCalled = false;
+    const authenticatedResponse = this.createMockResponse();
+    startMiddleware({ path: '/api/dashboard', method: 'GET', get: name => (name === 'cookie' ? cookie : undefined) }, authenticatedResponse, () => {
+      authenticatedNextCalled = true;
+    });
+    if (!authenticatedNextCalled) {
+      throw new Error('A signed dashboard session cookie was not accepted');
+    }
+
+    let tamperedNextCalled = false;
+    const tamperedResponse = this.createMockResponse();
+    startMiddleware({ path: '/api/dashboard', method: 'GET', get: name => (name === 'cookie' ? `${agent.dashboardCookieName()}=${Date.now()}.deafbeef` : undefined) }, tamperedResponse, () => {
+      tamperedNextCalled = true;
+    });
+    if (tamperedNextCalled || tamperedResponse.statusCode !== 401) {
+      throw new Error('A forged dashboard session cookie was not rejected');
+    }
+
+    let healthNextCalled = false;
+    startMiddleware({ path: '/health', method: 'GET', get: () => undefined }, this.createMockResponse(), () => {
+      healthNextCalled = true;
+    });
+    if (!healthNextCalled) {
+      throw new Error('Health check must stay reachable without a dashboard session');
+    }
+
+    if (previousPassword === undefined) {
+      delete process.env.DASHBOARD_PASSWORD;
+    } else {
+      process.env.DASHBOARD_PASSWORD = previousPassword;
+    }
+    if (previousSecret === undefined) {
+      delete process.env.DASHBOARD_SESSION_SECRET;
+    } else {
+      process.env.DASHBOARD_SESSION_SECRET = previousSecret;
+    }
+
     this.logger.info('API validation and security test completed successfully');
   }
 

@@ -167,7 +167,16 @@ Try *“List the channel recipes and add a video idea about pneumatic subways to
 
 With your provider settings in place, run `docker compose up -d --build`. The [image](Dockerfile) includes Chromium and FFmpeg. [Compose](docker-compose.yml) mounts `data/`, `config/`, `logs/` and `uploads/`. Its optional `local` profile adds [Ollama](docs/providers.md#local-generation). Check which environment variables Compose forwards before using custom models.
 
-The [Render blueprint](render.yaml) persists `/app/data`. Plan separate persistence for OAuth configuration before redeploying.
+### Host it on Render
+
+The [Render blueprint](render.yaml) runs the Docker image with Chromium and FFmpeg on a 10 GB disk mounted at `/var/data`. It generates `API_KEY`, `DASHBOARD_PASSWORD` and `DASHBOARD_SESSION_SECRET` for you, so the public URL is sign-in protected from the first deploy.
+
+1. Push this branch to GitHub, then in Render choose **New → Blueprint** and pick the repository.
+2. Deploy. Copy the generated `DASHBOARD_PASSWORD` (and `API_KEY`) from the service's **Environment** tab.
+3. Open the service URL, sign in with that password, and paste the same `API_KEY` into **Channel setup → Set dashboard API key** so mutating actions in the browser are accepted.
+4. It starts in setup mode with no provider keys. Add `GEMINI_API_KEY` (plus `PEXELS_API_KEY`/`PIXABAY_API_KEY` for stock footage) in Render to enable generation. `DATA_DIR=/var/data` and `CONFIG_DIR=/var/data/config` keep the database, media and OAuth files across redeploys.
+
+The free plan sleeps and has no disk; the `starter` plan in the blueprint is the smallest one that keeps data. For a VPS, `docker compose up -d --build` with `API_KEY` and `DASHBOARD_PASSWORD` set in `.env` is equivalent.
 
 ## Docs
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Added optional `DASHBOARD_PASSWORD` sign-in for hosted deployments: a signed, `HttpOnly` session cookie gates the dashboard UI and every API route (except `/health`), while `API_KEY` and `x-api-key` keep working for scripts. `/login` and `/logout` are built in, and the dashboard's "Set dashboard API key" prompt still works.
+- Added `DATA_DIR` and `CONFIG_DIR` so the SQLite database, generated media, analytics and OAuth files can live on a mounted disk instead of the checkout; asset allow-lists now follow `DATA_DIR`. Local checkouts keep the existing `data/` and `config/` layout.
+- Hardened the [Render blueprint](render.yaml) for one-click hosting: generated `API_KEY`, `DASHBOARD_PASSWORD` and `DASHBOARD_SESSION_SECRET`, a `/var/data` disk wired through `DATA_DIR`, `CONFIG_DIR`, `UPLOAD_PATH` and `ANALYTICS_DB_PATH`, and setup-mode defaults. README now documents the deploy flow.
+
 ## v3.0.0 — 2026-12-04
 
 - Added a **Multi-Channel Command Center** (`ChannelWorkspaceManager`, `/api/workspaces/*`, `x-workspace-id` request/background-job routing via `AsyncLocalStorage`): physically isolated per-channel SQLite databases, owner-only (`0600`) credential and OAuth stores, asset directories, fail-closed approval/readiness/budget gates, and non-shared learning evidence
