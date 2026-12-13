@@ -4,22 +4,50 @@ services:
     runtime: docker
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
+    plan: starter
+    autoDeploy: true
     envVars:
+      # Loopback is the local default; a hosted container must bind to all interfaces.
+      # PORT is injected by Render and must not be pinned here.
       - key: HOST
         value: 0.0.0.0
-      - key: PORT
-        value: 3456
+      # Generated secrets. Open the dashboard and paste the same values into the
+      # "Set dashboard API key" prompt so mutating routes accept the browser.
       - key: API_KEY
         generateValue: true
+      - key: DASHBOARD_PASSWORD
+        generateValue: true
+      # Separate signing secret keeps sessions valid if the password is rotated.
+      - key: DASHBOARD_SESSION_SECRET
+        generateValue: true
+      # Data, config and the SQLite database live on the mounted disk so they
+      # survive redeploys. Render mounts disks at boot, so runtime paths only.
+      - key: DATA_DIR
+        value: /var/data
+      - key: CONFIG_DIR
+        value: /var/data/config
+      # Runtime directories from .env, pointed at the disk (relative to Dockerfile WORKDIR /app).
+      - key: UPLOAD_PATH
+        value: /var/data/uploads
+      - key: ANALYTICS_DB_PATH
+        value: /var/data/analytics.db
+      - key: NODE_ENV
+        value: production
+      # No-cost local slideshow rendering; add cloud providers below when ready.
       - key: VIDEO_PROVIDER
         value: slideshow
       - key: VIDEO_MOTION_EFFECT
         value: kenburns
+      # Fill these in the Render dashboard when you are ready to generate real videos.
       - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
         sync: false
       - key: PEXELS_API_KEY
         sync: false
+      - key: PIXABAY_API_KEY
+        sync: false
     disk:
       name: youtube-agent-data
-      mountPath: /app/data
+      mountPath: /var/data
       sizeGB: 10

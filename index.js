@@ -52,6 +52,13 @@ const WORKSPACE_SCOPED_PROPS = [
   'setupRequired', 'localOnlyMode'
 ];
 
+// Hosted deployments mount persistent storage outside the checkout (for example a
+// Render disk at /app/data). DATA_DIR and CONFIG_DIR let those paths be configured
+// without editing code, while local checkouts keep the historical data/ layout.
+function resolveStorageRoot(envValue, fallback) {
+  return envValue ? path.resolve(envValue) : fallback;
+}
+
 function createEmptyWorkspaceContext(id = 'default', meta = null, paths = null) {
   return {
     id,
@@ -107,6 +114,27 @@ function safeEqualSecret(actual, expected) {
   return crypto.timingSafeEqual(a, b);
 }
 
+function parseCookieHeader(header = '') {
+  const cookies = {};
+  for (const part of String(header || '').split(';')) {
+    const index = part.indexOf('=');
+    if (index < 0) continue;
+    const name = part.slice(0, index).trim();
+    const value = part.slice(index + 1).trim();
+    if (name) cookies[name] = decodeURIComponent(value);
+  }
+  return cookies;
+}
+
+function escapeHtmlInline(value = '') {
+  return String(value)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#039;');
+}
+
 class YouTubeAutomationAgent {
   constructor(options = {}) {
     this.logger = new Logger('MainAgent');
@@ -115,8 +143,8 @@ class YouTubeAutomationAgent {
     this.sourceIngest = new SourceIngestService({ logger: this.logger });
     this.demoMode = Boolean(options.demoMode || process.env.DEMO_MODE === '1' || process.argv.includes('--demo'));
     this.demoAssetsDir = null;
-    this.dataRoot = options.dataRoot || path.join(__dirname, 'data');
-    this.configRoot = options.configRoot || path.join(__dirname, 'config');
+    this.dataRoot = options.dataRoot || resolveStorageRoot(process.env.DATA_DIR, path.join(__dirname, 'data'));
+    this.configRoot = options.configRoot || resolveStorageRoot(process.env.CONFIG_DIR, path.join(__dirname, 'config'));
     this.sse = new SSEHub();
     this.workspaceStorage = new AsyncLocalStorage();
     this.workspaces = null;
@@ -456,14 +484,102 @@ class YouTubeAutomationAgent {
     return { hasText, hasImages, hasTTS, hasFFmpeg, hasUpload };
   }
 
+  // Optional dashboard password. When DASHBOARD_PASSWORD is set the UI and every
+  // API route require a signed session cookie, so a hosted deployment is not left
+  // open to anyone who finds the URL. API clients can still send x-api-key.
+  dashboardPassword() {
+    return process.env.DASHBOARD_PASSWORD || '';
+  }
+
+  dashboardCookieName() {
+    return 'yaa_session';
+  }
+
+  signDashboardSession() {
+    const secret = process.env.DASHBOARD_SESSION_SECRET || this.dashboardPassword();
+    const issued = Date.now().toString();
+    const mac = crypto.createHmac('sha256', secret).update(`dashboard:${issued}`).digest('hex');
+    return `${issued}.${mac}`;
+  }
+
+  hasValidDashboardCookie(req) {
+    const password = this.dashboardPassword();
+    if (!password) return false;
+    const raw = parseCookieHeader(req.get('cookie'))[this.dashboardCookieName()];
+    if (!raw) return false;
+    const [issued, mac] = String(raw).split('.');
+    if (!issued || !mac) return false;
+    const age = Date.now() - Number(issued);
+    if (!Number.isFinite(age) || age < 0 || age > 7 * 24 * 60 * 60 * 1000) return false;
+    const secret = process.env.DASHBOARD_SESSION_SECRET || password;
+    const expected = crypto.createHmac('sha256', secret).update(`dashboard:${issued}`).digest('hex');
+    return safeEqualSecret(mac, expected);
+  }
+
+  requireDashboardAuth() {
+    return (req, res, next) => {
+      const password = this.dashboardPassword();
+      if (!password) return next();
+      if (this.hasValidDashboardCookie(req) || safeEqualSecret(req.get('x-api-key'), process.env.API_KEY)) return next();
+      if (req.path === '/health') return next();
+      if (req.path === '/login' && req.method === 'POST') return next();
+      if (req.path.startsWith('/api/')) {
+        return res.status(401).json({ success: false, error: 'Dashboard sign-in required', code: 'DASHBOARD_AUTH_REQUIRED' });
+      }
+      return res.redirect('/login');
+    };
+  }
+
+  setupDashboardAuthRoutes() {
+    const page = (message = '') => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in · YouTube Automation Agent</title>
+<style>
+  :root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0d1117;color:#e6edf3;font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
+  form{width:min(360px,90vw);background:#161b22;border:1px solid #30363d;border-radius:14px;padding:28px;box-shadow:0 12px 40px rgba(0,0,0,.4)}
+  h1{font-size:18px;margin:0 0 4px}p{margin:0 0 20px;color:#8b949e;font-size:13px}
+  input{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:9px;border:1px solid #30363d;background:#0d1117;color:inherit;font-size:15px}
+  button{margin-top:14px;width:100%;padding:11px;border:0;border-radius:9px;background:#238636;color:#fff;font-weight:600;font-size:15px;cursor:pointer}
+  .error{color:#f85149;margin:0 0 14px;font-size:13px}
+</style></head><body>
+<form method="POST" action="/login">
+  <h1>YouTube Automation Agent</h1>
+  <p>Enter the dashboard password to continue.</p>
+  ${message ? `<p class="error">${escapeHtmlInline(message)}</p>` : ''}
+  <input type="password" name="password" placeholder="Dashboard password" autofocus required>
+  <button type="submit">Sign in</button>
+</form></body></html>`;
+    const bodyParser = express.urlencoded({ extended: false });
+
+    this.app.get('/login', this.requireDashboardAuth(), (_req, res) => {
+      res.type('html').send(page());
+    });
+
+    this.app.post('/login', bodyParser, (req, res) => {
+      const password = this.dashboardPassword();
+      if (!password) return res.redirect('/');
+      if (!safeEqualSecret(req.body?.password, password)) {
+        return res.status(401).type('html').send(page('That password is not correct.'));
+      }
+      const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+      res.setHeader('Set-Cookie', `${this.dashboardCookieName()}=${this.signDashboardSession()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 24 * 60 * 60}${secure}`);
+      return res.redirect('/');
+    });
+
+    this.app.post('/logout', (_req, res) => {
+      res.setHeader('Set-Cookie', `${this.dashboardCookieName()}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+      return res.redirect('/login');
+    });
+  }
+
   requireAPIKey() {
     return (req, res, next) => {
       const configuredKey = process.env.API_KEY;
       if (configuredKey) {
-        if (!safeEqualSecret(req.get('x-api-key'), configuredKey)) {
-          return res.status(401).json({ success: false, error: 'Unauthorized' });
+        if (safeEqualSecret(req.get('x-api-key'), configuredKey) || this.hasValidDashboardCookie(req)) {
+          return next();
         }
-        return next();
+        return res.status(401).json({ success: false, error: 'Unauthorized' });
       }
 
       const listenHost = this.listenHost || process.env.HOST || '127.0.0.1';
@@ -680,11 +796,16 @@ class YouTubeAutomationAgent {
   }
 
   setupAPI() {
+    this.setupDashboardAuthRoutes();
+    this.app.use(this.requireDashboardAuth());
     this.app.use(express.json({ limit: '1mb' }));
     this.app.use(express.static(path.join(__dirname, 'dashboard')));
 
     if (!process.env.API_KEY) {
       this.logger.warn('API_KEY is not set; mutating API routes are unprotected');
+    }
+    if (this.dashboardPassword()) {
+      this.logger.info('DASHBOARD_PASSWORD is set; the dashboard requires a sign-in.');
     }
     
     // Main dashboard route
@@ -1122,7 +1243,7 @@ class YouTubeAutomationAgent {
         const scene = await this.db.getProductionScene(req.params.productionId, req.params.sceneId);
         if (!scene?.assetPath) return res.status(404).json({ error: 'Scene asset not found' });
         const resolved = path.resolve(scene.assetPath);
-        const dataRoot = path.resolve(__dirname, 'data');
+        const dataRoot = path.resolve(this.dataRoot);
         if (!resolved.startsWith(`${dataRoot}${path.sep}`)) return res.status(403).json({ error: 'Scene asset path is not allowed' });
         await fs.access(resolved);
         return res.sendFile(resolved);
@@ -1204,7 +1325,7 @@ class YouTubeAutomationAgent {
         const filePath = allowed[req.params.kind] || experimentPath;
         if (!filePath) return res.status(404).json({ error: 'Asset not found' });
         const resolved = path.resolve(filePath);
-        const dataRoot = path.resolve(__dirname, 'data');
+        const dataRoot = path.resolve(this.dataRoot);
         const experimentRoot = path.resolve(__dirname, 'uploads', 'thumbnails');
         const allowedRoots = [dataRoot, experimentRoot];
         if (this.demoMode && this.demoAssetsDir) {
@@ -2500,8 +2621,8 @@ class YouTubeAutomationAgent {
     this.listenHost = HOST;
     this.app.listen(PORT, HOST, () => {
       console.log(chalk.green(`\n✅ YouTube Automation Agent running on ${HOST}:${PORT}`));
-      if (!isLoopbackHost(HOST) && !process.env.API_KEY) {
-        console.log(chalk.yellow(`⚠️  HOST=${HOST} exposes the dashboard to your network without API_KEY. Set API_KEY in .env to protect generation, approval, and publishing routes.`));
+      if (!isLoopbackHost(HOST) && !process.env.API_KEY && !this.dashboardPassword()) {
+        console.log(chalk.yellow(`⚠️  HOST=${HOST} exposes the dashboard to your network without API_KEY or DASHBOARD_PASSWORD. Set one in .env to protect generation, approval, and publishing routes.`));
       }
       console.log(chalk.gray('─'.repeat(50)));
       console.log(chalk.white('📊 Dashboard: ') + chalk.cyan(`http://localhost:${PORT}`));
